@@ -1,8 +1,30 @@
-# 입찰 제안서 자동 생성 에이전트 (v5.1 - Impact-8 + slide_kit v4.1 + Design Agent + Content Tone + Gamma MCP)
+# 입찰 제안서 자동 생성 에이전트 (v5.2 - Impact-8 + slide_kit v4.2 + Design Agent + Content Tone + Gamma MCP)
 
-## 🎯 ★★★ 디자인 표준 (2026-04-17 확정)
+## 🎯 ★★★ 디자인 표준 (2026-04-17 확정, 엔진 v4.2 반영 2026-07-06)
 
 **모든 제안서 생성 시 이 규칙 준수.** 상세: `.claude/skills/slide-kit-design-standard/SKILL.md`
+
+### 🚨 착수 전 필수 3단계 (2026-08-11 — 구버전 디자인 재발 방지)
+1. **스트랜드 확인**: `git worktree list` + 각 worktree `git status` → `M slide_kit.py`가 있으면 **먼저 병합**.
+   메모리에 "구현 완료"라 적힌 헬퍼도 반드시 `grep`으로 메인 코드 실존 확인 (FULLBLEED 실제 사고).
+2. **덱 유형 → 문법 확정**:
+   - 다크 IP·게임·이벤트(AGF 계열) → **v4.3 네온** (`templates/generate_template_neon.py` 복사,
+     `use_font_preset("paperlogy")` + `PAGE_HEADER_NEON` + `INFO_PANEL`)
+   - 라이트 에디토리얼(커머스·공공·컨설팅) → v4.1 (`templates/generate_template.py`)
+   - 작성 전 레퍼런스 PNG 2장 이상 열람: `output/miraesi_agf_2026/png/`
+3. **자체 헬퍼 재정의 금지**: 스크립트에서 헤더/패널/카드를 새로 정의하지 말 것 (얇은 래퍼만 허용).
+   계산식 높이는 항상 `max()`로 클램프 — 음수 크기는 PowerPoint가 파일을 열지 못한다.
+   생성 후 **PNG 눈 검증 필수** (finish_deck는 "구버전 룩"을 못 잡음).
+
+### ⚡ v4.2 엔진 핵심 변경 (2026-07-06)
+- **단위 통일**: 모든 프리미티브(T/MT/R/BOX/RBOX/CARD/IMG 등)가 raw float 인치 직접 수용 — `Inches()` 래핑 불필요 (`to_emu()` 자동 판별, 기존 Inches()/Pt()/EMU 호출 100% 호환)
+- **start_deck() / finish_deck()**: 셋업·검증 보일러플레이트 원스텝 (아래 필수 파이프라인)
+- **품질 게이트 확장**: validate_deck이 저대비 텍스트(ΔL<60, 다크 배경 위 회색 텍스트)·최소폰트(<8pt)도 자동 탐지 (IMG 플레이스홀더 라벨은 대비 검사 제외)
+- **캔버스 독립**: 검증/클램핑이 7.5" 고정 가정 없이 현재 캔버스(SH) 기준으로 동작
+- **컴포넌트 높이 반환**: COLS/GRID/STAT_ROW/KPIS도 실제 높이(인치 float) 반환 → VStack 연동
+- **편의 상수**: `SW_IN`/`SH_IN` 추가 (set_slide_size가 자동 갱신 — `SH/914400` 재계산 금지)
+- **테스트 스위트**: `python -m pytest tests/` (51+ 케이스) — slide_kit 수정 시 반드시 실행
+- **신규 스크립트는 `templates/generate_template.py` 복사로 시작**
 
 ### 폰트 크기
 - FONT_SCALE: `10/12/14/16/18/22/28/32/40/48/54/60/72/96` (자동 스냅, 비표준 값 입력 시 자동 변환)
@@ -19,17 +41,15 @@
 - 기본: **10" × 5.625"** (25.4cm × 14.288cm, Google Slides 기본)
 - 마진 0.4", scale_fonts=False (pt는 캔버스 무관 일관성)
 
-### 필수 파이프라인
+### 필수 파이프라인 (v4.2 원스텝)
 ```python
-set_slide_size(10.0, 5.625, margin_in=0.4)
-apply_from_library(recommend_palettes(...)[0]["key"])
-prs = new_presentation()
-setup_editorial_deck(prs)        # 마스터 배경 + 레이아웃 정리
+prs = start_deck(canvas=(10.0, 5.625), margin_in=0.4,
+                 palette_query={"project_type": "event", "keywords": ["다크", "네온"]})
 # ... 슬라이드 생성 (PAGE_HEADER_LIGHT / PHOTO_CARD_TRIO / DATA_TABLE_DARK 등)
-save_pptx(prs, out)
-issues = validate_deck(prs)      # 자동 레이아웃 검증
-if issues: auto_fix_overflow(prs)
+path, issues = finish_deck(prs, out)  # 저장→검증(경계/겹침/대비/폰트)→자동수정→재저장
 ```
+구버전 패턴(set_slide_size → apply_from_library → new_presentation → setup_editorial_deck
+→ save_pptx → validate_deck → auto_fix_overflow)도 계속 동작.
 
 ---
 
@@ -245,7 +265,7 @@ sk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sk)
 ```
 
-### slide_kit이 제공하는 것 (v3.8)
+### slide_kit이 제공하는 것 (v4.2)
 
 | 카테고리 | 함수 | 설명 |
 |---------|------|------|
@@ -266,11 +286,14 @@ spec.loader.exec_module(sk)
 | **도식화 (확장)** | `GRID(shadow=)`, `STAT_ROW(shadow=)`, `GANTT_CHART()`, `ORG()`, `ICON_CARDS()` | 그리드(그림자), 통계, 간트, 조직도, 아이콘카드 |
 | **차트** | `BAR_CHART()`, `PIE_CHART()`, `LINE_CHART(smooth=)` | 바(세로/가로), 파이/도넛, 라인(곡선 수정) |
 | **시각화 헬퍼** | `IMG_PH()`, `PROGRESS_BAR()`, `METRIC_CARD(shadow=)`, `STEP_ARROW()`, `DONUT_LABEL()` | 이미지홀더, 프로그레스, 메트릭카드(그림자), 스텝화살표, 도넛 |
+| **풀블리드** | `FULLBLEED(s, desc, on_dark=)` | 슬라이드 전체 이미지 플레이스홀더 — 커버/컨셉용, 좌하단 9pt 미니 라벨 (IMG 풀커버 시 중앙 라벨-헤드라인 충돌 방지) |
 | **슬라이드** | `slide_cover()`, `slide_section_divider()`, `slide_toc()`, `slide_exec_summary()`, `slide_next_step()`, `slide_closing()` | 표지(그라디언트), 구분자(그라디언트), 목차, 요약, CTA(그라디언트), 마지막(그라디언트) |
 | **자동 배치** | `VStack` 클래스 | 자동 Y좌표 계산, 겹침 방지 |
 | **테마** | `THEMES`, `apply_theme()`, `reset_theme()`, `list_themes()`, `register_theme()` | 5+N 테마, 동적 등록/변경, 파생컬러 자동 재계산 |
 | **검증** | `validate_sequence()` | 레이아웃 시퀀스 단조로움 검증 |
 | **유틸** | `new_presentation()`, `new_presentation_from_template()`, `new_slide()`, `save_pptx()`, `_cols()` | 생성, 템플릿, 저장, 컬럼너비 |
+| **원스텝 (v4.2)** | `start_deck()`, `finish_deck()`, `NOTE()`, `to_emu()` | 셋업 원스텝, 저장+검증+수정 원스텝, 각주, 단위 정규화 |
+| **네온 (v4.3)** | `PAGE_HEADER_NEON()`, `INFO_PANEL()`, `SLASH_EMPHASIS()`, `POINT_STRIP()`, `CALLOUT_TAG()`, `STAMP_BADGE()`, `TEASER_BUILDUP()`, `use_font_preset()` | NIKKE 제출본 문법 이식 — 다크 네온 IP 제안서 (데모: output/_v43_demo/) |
 
 ### ★★★ 겹침·공백·경계 방지 규칙 (v3.8 — NIKKE AGF 검증 반영)
 
@@ -342,7 +365,7 @@ MT(불릿)            → 다음 요소:  0.20"
 - ❌ RBOX(color=clr) 금지 → `RBOX(s, l, t, w, h, clr)` (위치 인수)
 - ❌ 다크 배경 위 회색 텍스트 금지 → `C["white"]` 또는 밝은 색 사용
 - ❌ 일반 장표에 `WB()` 직접 호출 금지 → Win Theme 뱃지는 **간지(section divider)에만** 표시. `slide_section_divider()`가 `win_theme_key` 파라미터로 자동 삽입
-- ❌ EMU int와 float 혼합 산술 시 직접 전달 금지 → `CW * 0.5` 같은 float 결과는 `int()` 래핑 필요
+- ✅ (v4.2 완화) 좌표/크기 단위는 `to_emu()`가 자동 판별 — raw float 인치, `Inches()`, `Pt()`, EMU int/float 모두 안전. `CW * 0.5` 같은 EMU 스케일 float도 자동 int 변환됨
 
 ### ★ 컴포넌트 API 파라미터 형식 (v3.8)
 
