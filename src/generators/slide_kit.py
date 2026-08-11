@@ -3231,8 +3231,52 @@ def NUMBERED_LIST(s, x, y, w, items, sz=13, gap=0.55):
 #  19. v3.5 — 네이티브 차트 (BAR / PIE / LINE)
 # ═══════════════════════════════════════════════════════════════
 
+def _style_chart_text(chart, dark, label_color=None):
+    """차트의 축·범례 글자색을 배경에 맞춰 지정 (v4.4).
+
+    차트 텍스트는 도형 text_frame이 아니라 차트 XML 안에 있어
+    validate_deck의 저대비 검사가 절대 못 잡는다. 다크 덱에서 기본
+    검정 축 라벨을 그대로 두면 화면에서 통째로 사라진다 → 생성 시점에 강제.
+    """
+    c = label_color or (RGBColor(232, 236, 242) if dark else C["dark"])
+    try:
+        if chart.has_legend:
+            chart.legend.font.color.rgb = c
+    except Exception:
+        pass
+    # 차트 제목 — 단일 계열이면 python-pptx가 계열명을 자동 제목으로 띄운다.
+    # 기본 검정이라 다크 덱에서 사라짐.
+    try:
+        if chart.has_title:
+            tf = chart.chart_title.text_frame
+            for p in tf.paragraphs:
+                p.font.color.rgb = c
+                p.font.size = Pt(_snap_pt(SZ["body"]))
+                p.font.name = FONT
+                for r in p.runs:
+                    r.font.color.rgb = c
+                    r.font.size = Pt(_snap_pt(SZ["body"]))
+                    r.font.name = FONT
+    except Exception:
+        pass
+    for ax in ("category_axis", "value_axis"):
+        try:
+            axis = getattr(chart, ax)
+            if axis is None:
+                continue
+            axis.tick_labels.font.color.rgb = c
+            axis.format.line.color.rgb = (RGBColor(90, 98, 112) if dark
+                                            else C["lgray"])
+            if hasattr(axis, "has_major_gridlines") and axis.has_major_gridlines:
+                axis.major_gridlines.format.line.color.rgb = (
+                    RGBColor(52, 58, 70) if dark else C["lgray"])
+        except Exception:
+            continue
+    return chart
+
+
 def BAR_CHART(s, x, y, w, h, categories, series_data, title="",
-              chart_type="column", colors=None):
+              chart_type="column", colors=None, dark=False):
     """바 차트 — 비교 데이터 시각화
 
     Args:
@@ -3240,6 +3284,7 @@ def BAR_CHART(s, x, y, w, h, categories, series_data, title="",
         series_data: [("시리즈명", [10, 20, 30]), ...]
         chart_type: "column" (세로) / "bar" (가로) / "stacked"
         colors: 시리즈별 색상 리스트
+        dark: True면 다크 덱용 축/범례 글자색 (기본 검정 → 밝은 회색)
     """
     from pptx.chart.data import CategoryChartData
     from pptx.enum.chart import XL_CHART_TYPE
@@ -3281,10 +3326,12 @@ def BAR_CHART(s, x, y, w, h, categories, series_data, title="",
         chart.value_axis.tick_labels.font.name = FONT
         chart.value_axis.has_major_gridlines = True
 
+    _style_chart_text(chart, dark)
     return graphic
 
 
-def PIE_CHART(s, x, y, w, h, categories, values, title="", colors=None, donut=False):
+def PIE_CHART(s, x, y, w, h, categories, values, title="", colors=None,
+              donut=False, dark=False):
     """파이/도넛 차트
 
     Args:
@@ -3317,17 +3364,19 @@ def PIE_CHART(s, x, y, w, h, categories, values, title="", colors=None, donut=Fa
         point.format.fill.solid()
         point.format.fill.fore_color.rgb = colors[i % len(colors)]
 
+    _style_chart_text(chart, dark)
     return graphic
 
 
 def LINE_CHART(s, x, y, w, h, categories, series_data, title="",
-               colors=None, smooth=False):
+               colors=None, smooth=False, dark=False):
     """라인 차트 — 추세 데이터
 
     Args:
         categories: ["1월", "2월", "3월", ...]
         series_data: [("시리즈명", [10, 20, 30, ...]), ...]
         smooth: True면 곡선
+        dark: True면 다크 덱용 축/범례 글자색
     """
     from pptx.chart.data import CategoryChartData
     from pptx.enum.chart import XL_CHART_TYPE
@@ -3366,6 +3415,7 @@ def LINE_CHART(s, x, y, w, h, categories, series_data, title="",
         chart.value_axis.tick_labels.font.name = FONT
         chart.value_axis.has_major_gridlines = True
 
+    _style_chart_text(chart, dark)
     return graphic
 
 
@@ -6699,6 +6749,23 @@ def _luminance(rgb):
         return None
 
 
+def _shape_alpha_pct(sp):
+    """도형 fill의 투명도(%) 반환. 0=불투명, 100=완전투명. 판별 불가 시 0."""
+    ns = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+    try:
+        solid = sp._element.spPr.find(f'{{{ns}}}solidFill')
+        if solid is None:
+            return 0
+        for clr in solid:
+            a = clr.find(f'{{{ns}}}alpha')
+            if a is not None:
+                # a:alpha val 은 "불투명도" (100000 = 완전 불투명)
+                return round(100 - int(a.get('val')) / 1000)
+    except Exception:
+        pass
+    return 0
+
+
 def _shape_fill_rgb(sp):
     """도형의 solid 채우기 색 반환 (없으면 None)."""
     try:
@@ -6723,12 +6790,15 @@ def _slide_bg_rgb(slide):
 
 def validate_deck(prs, *, verbose=True, check_overlaps=True,
                     safe_margin_in=0.05,
-                    check_contrast=True, min_font_pt=8):
+                    check_contrast=True, min_font_pt=8,
+                    check_occlusion=True, occlusion_ratio=0.30):
     """덱 전체 레이아웃 검증.
 
     검사 항목:
+    - 도형 지오메트리 유효성 (음수/0 크기 → PowerPoint 파일 손상, v4.4)
     - 슬라이드 경계 초과 (우측 / 하단 / 좌측 음수 / 상단 음수)
     - 텍스트 박스끼리 겹침 (check_overlaps=True 시)
+    - **z-순서 가림** — 먼저 그린 텍스트를 나중 그린 불투명 도형이 덮음 (v4.4)
     - 저대비 텍스트 — 다크 배경 위 어두운 텍스트 등 (check_contrast=True, v4.2)
     - 최소 폰트 크기 미달 (min_font_pt 미만, v4.2)
 
@@ -6736,6 +6806,10 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
         safe_margin_in: 이 정도 초과는 허용 (0.05" = 약 1mm)
         check_contrast: 텍스트-배경 휘도차 검사 (ΔL < 60/255 → 이슈)
         min_font_pt: 이 값 미만 폰트를 이슈로 보고 (0이면 비활성)
+        check_occlusion: 텍스트가 뒤에 그려진 불투명 도형에 가려지는지 검사.
+            컴포넌트 반환 높이를 잘못 예약했을 때 발생하는 대표 결함
+            (예: FLOW는 desc 있으면 h+0.9를 쓰는데 h만 예약 → 다음 카드가 설명문을 덮음)
+        occlusion_ratio: 텍스트 박스 면적의 이 비율 이상 덮이면 이슈 (기본 30%)
 
     Returns:
         [{"slide": N, "type": str, "shape": str, "detail": ...}, ...]
@@ -6748,7 +6822,9 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
         boxes = []   # (l, t, r, b, shape_name) — 겹침 체크용
         slide_bg = _slide_bg_rgb(slide) if check_contrast else None
         filled_rects = []  # (l, t, r, b, rgb) — z-순서 하부 패널 추적 (대비 검사용)
-        for sp in slide.shapes:
+        # z-순서 가림 검사용 — (z, l, t, r, b, name, text) / (z, l, t, r, b, name)
+        z_text, z_opaque = [], []
+        for z_i, sp in enumerate(slide.shapes):
             try:
                 if sp.left is None or sp.top is None:
                     continue
@@ -6786,8 +6862,35 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
                                      "at": (x, y, w, h)})
 
                 # 겹침 검사 대상 (텍스트가 있는 도형만)
-                if check_overlaps and hasattr(sp, "text_frame") and sp.text_frame.text:
+                _has_text = hasattr(sp, "text_frame") and sp.text_frame.text
+                if check_overlaps and _has_text:
                     boxes.append((x, y, x + w, y + h, name, sp.text_frame.text[:20]))
+
+                # ★ z-순서 가림 검사 수집 (v4.4)
+                #   먼저 그린 텍스트를 나중에 그린 불투명 도형이 덮으면
+                #   화면에서 글자가 사라진다. 기존 겹침 검사는 텍스트끼리만
+                #   비교하므로 이 유형(FLOW 설명문 위에 카드 패널 등)을 놓쳤다.
+                if check_occlusion:
+                    if _has_text:
+                        z_text.append((z_i, x, y, x + w, y + h, name,
+                                        sp.text_frame.text[:24]))
+                    else:
+                        # 불투명 판정: solid fill 도형 + 표/차트(GraphicFrame).
+                        # 표는 fill이 프레임이 아닌 셀에 있어 _shape_fill_rgb가
+                        # None을 반환한다 — 이걸 빼먹으면 "FLOW 설명문을 표가 덮는"
+                        # 유형(p26/p49)을 놓친다.
+                        _frame = False
+                        try:
+                            _frame = bool(getattr(sp, "has_table", False)
+                                            or getattr(sp, "has_chart", False))
+                        except Exception:
+                            _frame = False
+                        _solid = (_shape_fill_rgb(sp) is not None
+                                    and _shape_alpha_pct(sp) < 70)
+                        # 슬라이드 전면 배경/풀블리드는 제외
+                        if (_frame or _solid) and not (w >= sw_in * 0.98
+                                                        and h >= sh_in * 0.98):
+                            z_opaque.append((z_i, x, y, x + w, y + h, name))
 
                 # v4.2: 폰트 크기 + 대비 검사
                 own_fill = _shape_fill_rgb(sp) if check_contrast else None
@@ -6878,6 +6981,29 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
                                 "overlap": (ix2 - ix1, iy2 - iy1),
                             })
 
+        # ★ z-순서 가림 — 나중에 그린 불투명 도형이 앞선 텍스트를 덮는가 (v4.4)
+        if check_occlusion:
+            for tz, tl, tt, tr, tb, tname, ttext in z_text:
+                t_area = max((tr - tl) * (tb - tt), 1e-6)
+                covered = 0.0
+                by = None
+                for oz, ol, ot, orr, ob, oname in z_opaque:
+                    if oz <= tz:
+                        continue            # 텍스트보다 아래에 그려짐 → 안 가림
+                    ix1, iy1 = max(tl, ol), max(tt, ot)
+                    ix2, iy2 = min(tr, orr), min(tb, ob)
+                    if ix2 - ix1 > 0.02 and iy2 - iy1 > 0.02:
+                        a_ = (ix2 - ix1) * (iy2 - iy1)
+                        if a_ > covered:
+                            covered, by = a_, oname
+                ratio = covered / t_area
+                if ratio >= occlusion_ratio:
+                    issues.append({
+                        "slide": idx, "type": "occluded_text",
+                        "shape": tname, "by": by,
+                        "ratio": round(ratio, 2), "text": ttext,
+                    })
+
     if verbose:
         print_validation_report(issues, sw_in, sh_in)
     return issues
@@ -6918,6 +7044,9 @@ def print_validation_report(issues, sw_in=None, sh_in=None):
                 ta, tb = it["texts"]
                 print(f"  [텍스트 겹침 {ow:.2f}x{oh:.2f}\"]")
                 print(f"    '{ta}' ↔ '{tb}'")
+            elif t == "occluded_text":
+                print(f"  [★가림 {int(it['ratio']*100)}%] '{it['text']}' "
+                      f"← {str(it['by'])[:24]} 이(가) 덮음 (화면에서 안 보임)")
             elif t == "low_contrast":
                 print(f"  [저대비 ΔL={it['delta']}] '{it['text']}' ({it['shape'][:24]})")
             elif t == "tiny_font":
