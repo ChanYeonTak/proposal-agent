@@ -135,8 +135,8 @@ class RFPAnalyzer(BaseAgent):
                 {"step": 2, "total": 3, "message": "Claude 분석 수행 중..."}
             )
 
-        # Claude API 호출
-        response = self._call_claude(system_prompt, user_message, max_tokens=8192)
+        # Claude API 호출 (v4.2: 이벤트 루프 비블로킹)
+        response = await self._acall_claude(system_prompt, user_message, max_tokens=8192)
 
         if progress_callback:
             progress_callback(
