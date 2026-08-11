@@ -1,6 +1,23 @@
 # 핸드오프: PPTX → Google Slides 최적화 업로드 시스템
 
-**브랜치**: `claude/pptx-xml-google-slides-V6iqF`
+> ## ✅ 완료 — 이 문서는 이력 기록이다 (2026-08-11 확인)
+>
+> **아래 "할 일"은 전부 구현이 끝났다. 이 문서를 보고 다시 작업하지 말 것.**
+>
+> | 지시 항목 | 현재 위치 |
+> |---|---|
+> | `pptx_inspector.py` | `src/integrations/pptx_inspector.py` |
+> | `pptx_optimizer.py` | `src/integrations/pptx_optimizer.py` |
+> | `google_slides_bridge.py` | `src/integrations/google_slides_bridge.py` |
+> | 상세 설계 | `docs/PPTX_GOOGLE_SLIDES_UPLOAD_PLAN.md` |
+> | **실사용 절차** | **스킬 `pptx-google-slides-upload` (5단계 워크플로)** |
+>
+> 실전 검증: NIKKE 3.5주년 운영매뉴얼 158MB → 91MB, 한글 렌더링 보존.
+> **지금 이 작업이 필요하면 이 문서가 아니라 스킬을 호출한다.**
+>
+> 작업 브랜치 `claude/pptx-xml-google-slides-V6iqF`는 내용이 main에
+> 동일 blob으로 이미 반영되어(`6adef62`) 2026-08-11 삭제했다.
+
 **관련 문서**: `docs/PPTX_GOOGLE_SLIDES_UPLOAD_PLAN.md` (상세 설계)
 **대상 파일**: `input/2026 NIKKE/*.pptx`
 

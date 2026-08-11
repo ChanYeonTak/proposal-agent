@@ -81,7 +81,7 @@ class IPResearcher(BaseAgent):
 
         user_message = self._build_user_message(search_context, rfp_analysis)
 
-        response = self._call_claude(
+        response = await self._acall_claude(
             system_prompt=system_prompt,
             user_message=user_message,
             max_tokens=8192,
