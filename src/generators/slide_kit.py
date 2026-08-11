@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-slide_kit.py — 입찰 제안서 PPTX 공통 렌더링 툴킷 v3.7
+slide_kit.py — 입찰 제안서 PPTX 공통 렌더링 툴킷 v4.3
 
 컨설팅 스타일 + Modern 컬러 시스템
 - 미세 그림자 + 그라디언트 깊이감
@@ -22,6 +22,20 @@ v3.7: 안전성 강화 — 겹침/크래시 방지
       + FLOW/TIMELINE/HIGHLIGHT/TABLE: 실제 높이 반환 (VStack 예약 정확도↑)
       + VStack: max_y 제한, remaining_safe, would_overflow 추가
 
+v4.2: 단위 통일 + 캔버스 독립성 (구조 경화)
+      + to_emu(): 모든 프리미티브(T/MT/R/BOX/RBOX 등)가 raw float 인치 직접 수용
+        — Inches() 래핑 불필요. 기존 Inches()/Pt()/EMU 값도 그대로 호환.
+      + EMU_PER_INCH 상수 도입 (914400 하드코딩 제거)
+      + COLS/GRID/STAT_ROW/KPIS: 실제 높이(인치 float) 반환 (VStack 연동 일관화)
+      + 경계 클램핑/검증이 캔버스 크기 기준으로 동작 (7.5" 고정 가정 제거)
+      + VStack gap / GRID gap / _cols gap: import 시점 고정값 대신 현재 캔버스 값 사용
+
+v4.3: NIKKE-grade 에디토리얼 네온 컴포넌트 (레퍼런스 제출본 실측 이식)
+      + PAGE_HEADER_NEON / INFO_PANEL / SLASH_EMPHASIS / POINT_STRIP
+      + CALLOUT_TAG / STAMP_BADGE / TEASER_BUILDUP
+      + FONT_PRESETS + use_font_preset("paperlogy") — 페이퍼로지 4/7/9 체계
+      + IMG(dark=True) — 다크 덱 풀블리드 플레이스홀더
+
 사용법:
     import importlib.util
     spec = importlib.util.spec_from_file_location('sk', '경로/src/generators/slide_kit.py')
@@ -36,21 +50,51 @@ from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.dml import MSO_LINE_DASH_STYLE
 import os
+import sys as _sys
 
 
-# ── 안전 유틸리티 (v3.7) ──────────────────────────────────────
+def _safe_print(*args, **kwargs):
+    """cp949 등 비-UTF8 콘솔에서 UnicodeEncodeError 없이 출력 (v4.2).
 
-_EMU_THRESHOLD = 914400 * 0.05  # 0.05" = 45720 EMU — 이보다 크면 EMU로 간주
+    Windows 기본 콘솔(cp949)은 em-dash(—), ↔ 등을 인코딩하지 못해
+    검증 리포트 출력 도중 크래시하던 문제의 근본 수정.
+    """
+    try:
+        __builtins__["print"](*args, **kwargs) if isinstance(__builtins__, dict) \
+            else getattr(__builtins__, "print")(*args, **kwargs)
+    except UnicodeEncodeError:
+        enc = getattr(_sys.stdout, "encoding", None) or "utf-8"
+        safe = [str(a).encode(enc, "replace").decode(enc) for a in args]
+        _bp = __builtins__["print"] if isinstance(__builtins__, dict) \
+            else getattr(__builtins__, "print")
+        _bp(*safe, **kwargs)
 
-def _ensure_emu(val):
-    """raw float(인치) 또는 EMU를 안전하게 EMU int로 변환.
 
-    v3.8 개선: float 값의 크기를 보고 인치 vs EMU를 자동 판별.
-    - |val| < _EMU_THRESHOLD(45720) → 인치로 간주 → Inches(val)
-    - |val| >= _EMU_THRESHOLD       → 이미 EMU → int(val)
+# 모듈 내 모든 print()를 인코딩-안전 버전으로 (모듈 스코프 한정 셰도잉)
+print = _safe_print  # noqa: A001
 
-    이전 버전 버그: CW * 0.5 같은 EMU 스케일 float 연산 결과가
-    인치로 오인되어 Inches(6095847.5) = 5.57조 EMU 발생 → PPT 파손.
+
+# ── 안전 유틸리티 (v3.7 → v4.2 단위 통일) ─────────────────────
+
+EMU_PER_INCH = 914400
+_EMU_THRESHOLD = int(EMU_PER_INCH * 0.05)  # 0.05" = 45720 EMU — 이보다 크면 EMU로 간주
+_INT_INCH_MAX = 200  # 순수 int가 이 값 이하면 인치로 간주 (200 EMU = 0.0002" — 의도 불가)
+
+
+def to_emu(val):
+    """좌표/크기 값을 EMU int로 정규화 — v4.2 단위 통일의 단일 진입점.
+
+    허용 입력 (전부 자동 판별):
+    - pptx Length (Inches()/Pt()/Emu() 등) → 그대로 사용
+    - float:  |val| <  45720 → 인치로 간주 → Inches(val)
+              |val| >= 45720 → EMU 스케일 float 연산 결과 → int(val)
+    - 순수 int: |val| <= 200 → 인치로 간주 → Inches(val)
+                |val| >  200 → 이미 EMU
+    - None → None
+
+    이전 버전 버그 2종을 모두 해소:
+    1) CW * 0.5 같은 EMU 스케일 float가 인치로 오인 → 5.57조 EMU → PPT 파손
+    2) T(s, 0.5, ...) 같은 raw float 인치가 int(0.5)=0 으로 잘려 좌상단 붕괴
     """
     if val is None:
         return None
@@ -58,7 +102,15 @@ def _ensure_emu(val):
         if abs(val) >= _EMU_THRESHOLD:
             return int(val)       # EMU 스케일 float → int로 안전 변환
         return Inches(val)        # 인치 스케일 float → EMU 변환
-    return val  # int (이미 EMU) 또는 기타
+    if type(val) is int and abs(val) <= _INT_INCH_MAX:
+        return Inches(val)        # 순수 소형 int → 인치로 간주 (예: w=2)
+    return val  # Length 또는 EMU 스케일 int
+
+
+# 하위 호환 별칭 — 기존 코드/스크립트가 참조
+def _ensure_emu(val):
+    """(v4.2) to_emu() 별칭 — 하위 호환용."""
+    return to_emu(val)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -188,7 +240,7 @@ def set_slide_size(width_in, height_in, margin_in=None, scale_fonts=False):
         margin_in: 좌우 마진 (인치, 없으면 너비 비례 자동 계산)
         scale_fonts: True면 SZ 딕셔너리를 캔버스 크기에 비례해 자동 스케일
     """
-    global SW, SH, ML, MR, CW, MT_Y, CW_IN, ML_IN, CGAP, GAP, Z, SZ
+    global SW, SH, ML, MR, CW, MT_Y, CW_IN, ML_IN, SW_IN, SH_IN, CGAP, GAP, Z, SZ
     # 기준 13.333 × 7.5 대비 스케일 (원본 폰트 사이즈 복원용)
     if scale_fonts:
         _scale = width_in / 13.333
@@ -213,6 +265,8 @@ def set_slide_size(width_in, height_in, margin_in=None, scale_fonts=False):
     # Zone 상수 재계산
     ML_IN = ML / 914400
     CW_IN = CW / 914400
+    SW_IN = float(width_in)   # v4.2: 스크립트 편의 상수 (SHI 재계산 불필요)
+    SH_IN = float(height_in)
     CGAP = round(CW_IN * 0.024, 3)   # 컬럼 간격
     GAP = round(CW_IN * 0.016, 3)    # 작은 간격
     # 콘텐츠 Zone 재계산 (비율 기반)
@@ -466,8 +520,13 @@ def apply_palette(*, bg, text, key, sub1, sub2,
         "neon/electric":   sub2_c,
         "neon/mint":       sub2_c,
 
-        "text/on_dark":    text_c,
-        "text/on_light":   text_c,
+        # v4.3 수정: on_dark/on_light는 시맨틱 유지 — 라이트 팔레트의 어두운
+        # 텍스트색이 "다크 배경용 텍스트" 토큰을 오염시키던 버그 수정.
+        # (배경이 다크면 text_c가 밝은색이므로 그대로, 라이트면 흰색 유지)
+        "text/on_dark":    text_c if _luminance(bg_c) is not None
+                           and _luminance(bg_c) < 128 else RGBColor(255, 255, 255),
+        "text/on_light":   text_c if _luminance(bg_c) is not None
+                           and _luminance(bg_c) >= 128 else RGBColor(29, 29, 31),
         "text/muted":      muted_c,
         "text/subtle":     muted_c,
         "text/accent":     key_c,
@@ -699,6 +758,18 @@ PALETTE_LIBRARY = {
         "tags": ["친환경", "에코", "ESG", "자연", "캠페인"],
         "fit": ["public", "marketing_pr"],
         "mood": "fresh, sustainable, optimistic",
+    },
+
+    # ── 테크 컨퍼런스 / 핀테크 ──────────────────────────────────────
+    "kakao_dev": {
+        "name": "Kakao Dev Conference",
+        "desc": "카카오뱅크 KodeRunner — 라이트 + 카카오 노랑 + 테크 퍼플",
+        "colors": {"bg": "#FAFAFA", "text": "#1D1D1F",
+                    "key": "#FDDC2A", "sub1": "#5F70FC", "sub2": "#00C896"},
+        "tags": ["테크", "개발자", "컨퍼런스", "AI", "Agent", "카카오",
+                  "라이트", "내부 문화", "체험형"],
+        "fit": ["it_system", "marketing_pr", "event"],
+        "mood": "innovative, developer-friendly, witty",
     },
 
     # ── 게임 IP 판타지 ─────────────────────────────────────────────
@@ -975,14 +1046,13 @@ def _master_gradient(master, c1, c2, angle=5400000):
 # ═══════════════════════════════════════════════════════════════
 
 def _safe_int(val):
-    """EMU 값을 안전하게 int로 변환 (float EMU → int, 비정상 값 방지).
+    """(v4.2) to_emu() 별칭 — 프리미티브 좌표 정규화.
 
-    v3.8: CW*0.5 등 EMU 스케일 float가 add_shape()에 직접 전달될 때
-    XML에 소수점이 포함되어 PPT 파손 방지.
+    v4.2 변경: 단순 int() 절삭 → to_emu() 단위 자동 판별.
+    T(s, 0.4, 1.2, 9.2, 0.5, ...) 처럼 raw float 인치를 직접 전달 가능해짐.
+    기존 Inches()/Pt()/EMU 호출은 동작 동일.
     """
-    if isinstance(val, float):
-        return int(val)
-    return val
+    return to_emu(val)
 
 
 def R(s, l, t, w, h, f=None, lc=None, lw=1):
@@ -1098,7 +1168,8 @@ def T(s, l, t, w, h, text, sz=14, c=None, b=False, al=PP_ALIGN.LEFT, ls=1.4,
         setattr(tf, attr, Pt(0))
     p = tf.paragraphs[0]
     p.text = text
-    p.font.size = Pt(_snap_pt(sz))
+    # v4.2 수정: raw_sz=True면 최종 적용 시에도 스냅 생략 (기존엔 여기서 재스냅되어 무력화)
+    p.font.size = Pt(sz if raw_sz else _snap_pt(sz))
     p.font.color.rgb = c
     p.font.bold = b
     p.font.name = fn or FONT
@@ -1277,13 +1348,18 @@ def WB(s, theme_key, win_themes, x=None, y=None, w=None):
         sz=SZ["caption"], tc=C["white"], b=True)
 
 
-def IMG(s, l, t, w, h, desc="이미지 영역"):
-    """이미지 플레이스홀더"""
+def IMG(s, l, t, w, h, desc="이미지 영역", dark=False):
+    """이미지 플레이스홀더
+
+    Args:
+        dark: True면 다크 덱용 저휘도 플레이스홀더 (v4.3)
+              — 풀블리드 이미지 자리에서 흰 텍스트 오버레이 가시성 유지
+    """
     l, t, w, h = _safe_int(l), _safe_int(t), _safe_int(w), _safe_int(h)
     sh = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, l, t, w, h)
     sh.fill.solid()
-    sh.fill.fore_color.rgb = C["light"]
-    sh.line.color.rgb = C["lgray"]
+    sh.fill.fore_color.rgb = RGBColor(20, 24, 31) if dark else C["light"]
+    sh.line.color.rgb = RGBColor(70, 78, 92) if dark else C["lgray"]
     sh.line.width = Pt(1)
     sh.line.dash_style = MSO_LINE_DASH_STYLE.DASH
     tf = sh.text_frame
@@ -1294,7 +1370,7 @@ def IMG(s, l, t, w, h, desc="이미지 영역"):
     r = p.add_run()
     r.text = desc
     r.font.size = Pt(_snap_pt(SZ["caption"]))
-    r.font.color.rgb = C["gray"]
+    r.font.color.rgb = RGBColor(110, 118, 132) if dark else C["gray"]
     r.font.name = FONT
     return sh
 
@@ -1400,14 +1476,15 @@ def COLS(s, items, y=None, h=None, colors=None, show_header=True, shadow=True,
     if w_total is None:
         w_total = CW
     # ★ 경계 클램핑: 슬라이드 하단(0.5" 마진) 넘지 않도록 높이 자동 조정
-    y_in = float(y / 914400)
-    h_in_raw = float(h / 914400)
-    max_h = 7.0 - y_in    # 하단 0.5" 여유
+    # v4.2: 7.5" 고정 가정 제거 — 현재 캔버스(SH) 기준
+    y_in = float(y / EMU_PER_INCH)
+    h_in_raw = float(h / EMU_PER_INCH)
+    max_h = float(SH / EMU_PER_INCH) - 0.5 - y_in    # 하단 0.5" 여유
     if h_in_raw > max_h and max_h > 1.0:
         h = Inches(max_h)
     n = len(items)
     gap = 0.2
-    total = float(w_total / 914400)
+    total = float(w_total / EMU_PER_INCH)
     col_w = (total - gap * (n - 1)) / n
     if colors is None:
         palette = [C["primary"], C["secondary"], C["teal"], C["accent"]]
@@ -1437,6 +1514,8 @@ def COLS(s, items, y=None, h=None, colors=None, show_header=True, shadow=True,
             MT(s, cx + Inches(0.15), y + header_h_ns + Inches(0.1),
                Inches(col_w - 0.3), h - header_h_ns - Inches(0.2),
                body, sz=SZ["body_sm"], bul=True)
+    # v4.2: 실제 배치 높이(인치) 반환 — VStack 예약용
+    return float(h / EMU_PER_INCH)
 
 
 def PYRAMID(s, levels, y=None, w_max=None, h_total=None):
@@ -1681,6 +1760,8 @@ def KPIS(s, items, y=None, h=None, shadow=True):
             basis_h = max(h_in - basis_y - 0.05, 0.3)
             T(s, x + Inches(0.1), y + Inches(basis_y), Inches(card_w - 0.2), Inches(basis_h),
               basis, sz=SZ["source"], c=C["gray"], al=PP_ALIGN.CENTER, ls=1.3)
+    # v4.2: 실제 배치 높이(인치) 반환 — VStack 예약용
+    return h_in
 
 
 def COMPARE(s, left_title, left_items, right_title, right_items,
@@ -2054,10 +2135,14 @@ GAP = 0.2    # 요소 간 수직 간격 (인치)
 CGAP = 0.15  # 컬럼 간 수평 간격 (인치)
 CW_IN = float(CW / 914400)   # CW in inches
 ML_IN = float(ML / 914400)   # ML in inches
+SW_IN = float(SW / 914400)   # 슬라이드 너비 in inches (v4.2)
+SH_IN = float(SH / 914400)   # 슬라이드 높이 in inches (v4.2)
 
 
-def _cols(n, gap=CGAP):
-    """N등분 컬럼 너비 계산 (inches)"""
+def _cols(n, gap=None):
+    """N등분 컬럼 너비 계산 (inches) — v4.2: 현재 캔버스 CGAP 사용"""
+    if gap is None:
+        gap = CGAP
     return (CW_IN - gap * (n - 1)) / n
 
 
@@ -2362,7 +2447,7 @@ def zone_to_inches(z):
 #  11. 추가 도식화 헬퍼 — 레퍼런스 분석 기반
 # ═══════════════════════════════════════════════════════════════
 
-def GRID(s, items, cols=3, y=None, h=None, gap=CGAP, shadow=True):
+def GRID(s, items, cols=3, y=None, h=None, gap=None, shadow=True):
     """N×M 카드 그리드 (v3.6 — 라운드 헤더 + 그림자)
 
     Args:
@@ -2376,6 +2461,8 @@ def GRID(s, items, cols=3, y=None, h=None, gap=CGAP, shadow=True):
     """
     y = _ensure_emu(y)
     h = _ensure_emu(h)
+    if gap is None:
+        gap = CGAP  # v4.2: import 시점 고정값 대신 현재 캔버스의 CGAP 사용
     if y is None:
         y = Inches(Z["ct_y"])
     n = len(items)
@@ -2414,6 +2501,8 @@ def GRID(s, items, cols=3, y=None, h=None, gap=CGAP, shadow=True):
             T(s, x + Inches(0.1), body_y + Inches(0.05),
               Inches(col_w - 0.2), body_h - Inches(0.1),
               body, sz=SZ["body_sm"])
+    # v4.2: 전체 그리드 높이(인치) 반환 — VStack 예약용
+    return card_h * rows + gap * (rows - 1)
 
 
 def STAT_ROW(s, items, y=None, h=None, shadow=True):
@@ -2452,9 +2541,12 @@ def STAT_ROW(s, items, y=None, h=None, shadow=True):
         T(s, x, y + Inches(0.72), Inches(col_w), Inches(0.35),
           item.get("label", ""), sz=SZ["body_sm"], c=C["dark"], al=PP_ALIGN.CENTER,
           fn=FONT_W["semibold"])
+    # v4.2: 실제 배치 높이(인치) 반환 — VStack 예약용
+    return float(h / EMU_PER_INCH)
 
 
-def GANTT_CHART(s, categories, months, data, y=None, colors=None):
+def GANTT_CHART(s, categories, months, data, y=None, colors=None,
+                dark=False, header_color=None):
     """간트 차트 (좌측 카테고리 + 월별 컬러 바)
 
     Args:
@@ -2463,6 +2555,8 @@ def GANTT_CHART(s, categories, months, data, y=None, colors=None):
         data: [[1,1,0,0,...], [0,1,1,1,...], ...] — 각 카테고리별 활성 월 (1/0)
         y: 시작 Y — raw float 또는 Inches 객체
         colors: 카테고리별 색상
+        dark: True면 다크 덱용 배색 (v4.3 네온 덱에서 흰 행 배경이 튀는 문제 해소)
+        header_color: 헤더 배경 직접 지정 (다크 덱은 네온 키컬러 권장)
     """
     y = _ensure_emu(y)
     if y is None:
@@ -2475,21 +2569,34 @@ def GANTT_CHART(s, categories, months, data, y=None, colors=None):
     n_months = len(months)
     month_w = (CW_IN - cat_w - 0.1) / n_months
     row_h = min(0.5, (Z["ct_h"] - 0.5) / max(len(categories), 1))
+    # 배색 — 다크 덱은 행 배경/텍스트를 반전 (v4.3 네온 덱 대응)
+    if dark:
+        hdr_c = header_color or C["primary"]
+        hdr_tc = C["white"]
+        row_a = RGBColor(26, 26, 26)
+        row_b = RGBColor(17, 17, 17)
+        cat_tc = C["white"]
+    else:
+        hdr_c = header_color or C["primary"]
+        hdr_tc = C["white"]
+        row_a = C["light"]
+        row_b = C["white"]
+        cat_tc = C["dark"]
     # 헤더
-    BOX(s, ML, y, Inches(cat_w), Inches(0.4), C["primary"],
-        "구분", sz=SZ["body_sm"], tc=C["white"], b=True)
+    BOX(s, ML, y, Inches(cat_w), Inches(0.4), hdr_c,
+        "구분", sz=SZ["body_sm"], tc=hdr_tc, b=True)
     for j, m in enumerate(months):
         mx = ML + Inches(cat_w + 0.1 + month_w * j)
-        BOX(s, mx, y, Inches(month_w - 0.02), Inches(0.4), C["primary"],
-            m, sz=SZ["caption"], tc=C["white"], b=True)
+        BOX(s, mx, y, Inches(month_w - 0.02), Inches(0.4), hdr_c,
+            m, sz=SZ["caption"], tc=hdr_tc, b=True)
     # 데이터 행
     for i, cat in enumerate(categories):
         ry = y + Inches(0.45 + row_h * i)
-        bgc = C["light"] if i % 2 == 0 else C["white"]
+        bgc = row_a if i % 2 == 0 else row_b
         # 카테고리명
         R(s, ML, ry, Inches(cat_w), Inches(row_h - 0.02), f=bgc)
         T(s, ML + Inches(0.1), ry + Inches(0.02), Inches(cat_w - 0.2),
-          Inches(row_h - 0.06), cat, sz=SZ["body_sm"], c=C["dark"], b=True)
+          Inches(row_h - 0.06), cat, sz=SZ["body_sm"], c=cat_tc, b=True)
         # 월별 바
         for j in range(n_months):
             mx = ML + Inches(cat_w + 0.1 + month_w * j)
@@ -2612,6 +2719,51 @@ def IMG_PH(s, x, y, w, h, label="이미지 영역", on_dark=None):
       "[IMG]", sz=28, c=icon_c, al=PP_ALIGN.CENTER)
     T(s, x, y + Inches(h_in * 0.6), w, Inches(h_in * 0.3),
       label, sz=SZ["body_sm"], c=label_c, al=PP_ALIGN.CENTER)
+
+
+def FULLBLEED(s, desc="키비주얼", on_dark=True, fill=None):
+    """풀블리드 이미지 플레이스홀더 — 슬라이드 전체 커버 + 좌하단 9pt 미니 라벨.
+
+    IMG(s, 0, 0, SW, SH)로 전체를 덮으면 라벨이 도형 중앙에 렌더되어
+    커버/컨셉 슬라이드의 중앙 헤드라인과 시각적으로 충돌한다
+    (validate_deck은 포함 관계 겹침을 무시하므로 미탐지).
+    라벨을 커버 도형 자체 text_frame에 좌하단 앵커로 넣어 중앙을 비우고,
+    ImageInserter가 desc 매칭 시 도형 전체를 풀블리드 이미지로 교체한다.
+
+    슬라이드 맨 처음(다른 요소 배치 전)에 호출할 것 — 이후 텍스트가 위에 얹힘.
+
+    Args:
+        desc: 이미지 설명 라벨 (ImageInserter image_map 매칭 텍스트)
+        on_dark: True=다크 커버 (커버/컨셉 리빌 기본), False=라이트 덱용
+        fill: 커버 색 직접 지정 (None이면 on_dark에 따라 자동)
+
+    Returns:
+        커버 shape
+    """
+    if fill is None:
+        fill = C["dark"] if on_dark else C["light"]
+    label_c = RGBColor(128, 136, 152) if on_dark else C["gray"]
+    sh = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0,
+                            Inches(SW_IN), Inches(SH_IN))
+    sh.name = f"FULLBLEED_IMG_PH::{desc}"
+    sh.fill.solid()
+    sh.fill.fore_color.rgb = fill
+    sh.line.fill.background()
+    tf = sh.text_frame
+    tf.word_wrap = True
+    tf.vertical_anchor = MSO_ANCHOR.BOTTOM
+    tf.margin_left = Inches(0.25)
+    tf.margin_right = Inches(0.25)
+    tf.margin_top = Pt(0)
+    tf.margin_bottom = Inches(0.18)
+    p = tf.paragraphs[0]
+    p.alignment = PP_ALIGN.LEFT
+    r = p.add_run()
+    r.text = f"[IMG] {desc}"
+    r.font.size = Pt(9)   # 미니 라벨 — FONT_SCALE 스냅 의도적 제외
+    r.font.color.rgb = label_c
+    r.font.name = FONT
+    return sh
 
 
 def PROGRESS_BAR(s, x, y, w, label, value, max_val=100, color=None, show_pct=True):
@@ -2750,13 +2902,16 @@ class VStack:
         - GRID: 카드h × 행수 + gap × (행수-1)
     """
 
-    # WB 뱃지 기본 위치: SH - 0.9" = 6.6"
-    WB_SAFE_Y = 6.5  # WB 뱃지가 있을 때 콘텐츠 최대 Y
+    # WB 뱃지 기본 위치: SH - 0.9" (하위 호환용 클래스 상수 — 7.5" 캔버스 기준)
+    WB_SAFE_Y = 6.5
 
-    def __init__(self, y_start=None, gap=GAP, max_y=None):
+    def __init__(self, y_start=None, gap=None, max_y=None):
         self.y = y_start if y_start is not None else Z["ct_y"]
-        self.gap = gap
+        # v4.2: gap 기본값을 import 시점 고정이 아닌 현재 캔버스 GAP으로
+        self.gap = gap if gap is not None else GAP
         self._max_y = max_y  # None이면 무제한
+        # v4.2: WB 안전선을 현재 캔버스 높이 기준으로 계산 (SH - 1.0")
+        self.wb_safe_y = float(SH / EMU_PER_INCH) - 1.0
 
     def next(self, height):
         """다음 요소의 Y위치(Inches) 반환 후 커서를 height+gap만큼 이동"""
@@ -2805,8 +2960,8 @@ class VStack:
 
     @property
     def remaining_safe(self):
-        """WB 뱃지 영역을 고려한 남은 높이 (inches)"""
-        return self.WB_SAFE_Y - self.y
+        """WB 뱃지 영역을 고려한 남은 높이 (inches) — v4.2: 캔버스 기준"""
+        return self.wb_safe_y - self.y
 
     @property
     def is_full(self):
@@ -3301,9 +3456,14 @@ def apply_theme(theme_name):
 
 
 def reset_theme():
-    """테마를 기본값(default_blue)으로 복원"""
+    """테마를 기본값(default_blue)으로 복원 — v4.3: TOKENS도 함께 복원"""
     for k, v in _original_colors.items():
         C[k] = v
+    # TOKENS 복원 (apply_palette 오염 방지) — TOKENS는 아래쪽에서 정의되므로 가드
+    _orig_tokens = globals().get("_TOKENS_ORIGINAL")
+    if _orig_tokens:
+        TOKENS.clear()
+        TOKENS.update(_orig_tokens)
 
 
 def list_themes():
@@ -3325,10 +3485,11 @@ def validate_slide_shapes(prs, verbose=True):
         list[dict] — 각 이슈: {"slide": int, "severity": "error"|"warn", "msg": str}
     """
     issues = []
-    SH_IN = 7.5
-    SW_IN = 13.333
-    BOTTOM_MARGIN = 7.0   # 하단 0.5" 마진 (페이지번호 + 출처)
-    MAX_EMU = 914400 * 20  # 20" — 정상 EMU 최대치
+    # v4.2: 캔버스 크기를 prs에서 직접 읽음 (7.5"/13.333" 고정 가정 제거)
+    SH_IN = float(prs.slide_height / EMU_PER_INCH)
+    SW_IN = float(prs.slide_width / EMU_PER_INCH)
+    BOTTOM_MARGIN = SH_IN - 0.5   # 하단 0.5" 마진 (페이지번호 + 출처)
+    MAX_EMU = EMU_PER_INCH * 20  # 20" — 정상 EMU 최대치
 
     for idx, slide in enumerate(prs.slides, 1):
         shapes = []
@@ -3788,10 +3949,10 @@ def SPLIT_VISUAL(s, image_desc, title, body_items, y=None, h=None,
         y = Inches(Z["ct_y"])
     if h is None:
         h = Inches(4.5)
-    # ★ 경계 클램핑
-    y_in = float(y / 914400)
-    h_in_raw = float(h / 914400)
-    max_h = 7.0 - y_in
+    # ★ 경계 클램핑 (v4.2: 현재 캔버스 기준)
+    y_in = float(y / EMU_PER_INCH)
+    h_in_raw = float(h / EMU_PER_INCH)
+    max_h = float(SH / EMU_PER_INCH) - 0.5 - y_in
     if h_in_raw > max_h and max_h > 1.0:
         h = Inches(max_h)
     if color is None:
@@ -3890,7 +4051,7 @@ def SECTION_BRIDGE(s, from_text, to_text, connector="", bg_style="dark"):
 모든 추가는 기존 v3.8 API와 완전 호환. 신규 이름은 충돌 없음.
 """
 
-__version__ = "4.1"
+__version__ = "4.3"
 
 # v4.0 NEON 실험은 레퍼런스 오분석에 기반하여 실전 적용 비권장.
 # v4.1 에디토리얼 다크가 공식 권장 방향. (아래 v4.1 섹션 참조)
@@ -3984,6 +4145,9 @@ TOKENS.update({
     "card":         TOKENS["surface/dark"],
     "border":       TOKENS["border/subtle"],
 })
+
+# v4.3: 기본 TOKENS 스냅샷 — reset_theme()이 apply_palette 오염을 복원
+_TOKENS_ORIGINAL = dict(TOKENS)
 
 
 def tok(key):
@@ -6527,16 +6691,51 @@ def fit_font_to_width(text, sz_pt, max_w_in, weight="regular",
         return sz
 
 
+def _luminance(rgb):
+    """상대 휘도 근사 (0~255) — 대비 검사용 (v4.2)."""
+    try:
+        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    except Exception:
+        return None
+
+
+def _shape_fill_rgb(sp):
+    """도형의 solid 채우기 색 반환 (없으면 None)."""
+    try:
+        fill = sp.fill
+        if fill.type is not None and int(fill.type) == 1:  # MSO_FILL.SOLID
+            return fill.fore_color.rgb
+    except Exception:
+        pass
+    return None
+
+
+def _slide_bg_rgb(slide):
+    """슬라이드 solid 배경색 반환 (그라디언트/상속이면 None)."""
+    try:
+        fill = slide.background.fill
+        if fill.type is not None and int(fill.type) == 1:
+            return fill.fore_color.rgb
+    except Exception:
+        pass
+    return None
+
+
 def validate_deck(prs, *, verbose=True, check_overlaps=True,
-                    safe_margin_in=0.05):
+                    safe_margin_in=0.05,
+                    check_contrast=True, min_font_pt=8):
     """덱 전체 레이아웃 검증.
 
     검사 항목:
     - 슬라이드 경계 초과 (우측 / 하단 / 좌측 음수 / 상단 음수)
     - 텍스트 박스끼리 겹침 (check_overlaps=True 시)
+    - 저대비 텍스트 — 다크 배경 위 어두운 텍스트 등 (check_contrast=True, v4.2)
+    - 최소 폰트 크기 미달 (min_font_pt 미만, v4.2)
 
     Args:
         safe_margin_in: 이 정도 초과는 허용 (0.05" = 약 1mm)
+        check_contrast: 텍스트-배경 휘도차 검사 (ΔL < 60/255 → 이슈)
+        min_font_pt: 이 값 미만 폰트를 이슈로 보고 (0이면 비활성)
 
     Returns:
         [{"slide": N, "type": str, "shape": str, "detail": ...}, ...]
@@ -6547,6 +6746,8 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
 
     for idx, slide in enumerate(prs.slides, 1):
         boxes = []   # (l, t, r, b, shape_name) — 겹침 체크용
+        slide_bg = _slide_bg_rgb(slide) if check_contrast else None
+        filled_rects = []  # (l, t, r, b, rgb) — z-순서 하부 패널 추적 (대비 검사용)
         for sp in slide.shapes:
             try:
                 if sp.left is None or sp.top is None:
@@ -6556,6 +6757,17 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
                 w = (sp.width / 914400) if sp.width else 0
                 h = (sp.height / 914400) if sp.height else 0
                 name = sp.name or sp.shape_type.name if hasattr(sp, "shape_type") else "?"
+
+                # ★ 지오메트리 유효성 (PowerPoint 파일 손상 방지 — 최우선)
+                #   음수/0 크기는 python-pptx가 그대로 기록하지만 PowerPoint가
+                #   "파일을 열 수 없음"으로 거부한다. 계산식으로 높이를 산출하는
+                #   커스텀 헬퍼에서 상시 발생 → 저장 전 반드시 차단.
+                if sp.width is not None and sp.width <= 0:
+                    issues.append({"slide": idx, "type": "invalid_width",
+                                     "shape": name, "amount": w})
+                if sp.height is not None and sp.height <= 0:
+                    issues.append({"slide": idx, "type": "invalid_height",
+                                     "shape": name, "amount": h})
 
                 # 경계 초과
                 if x < -safe_margin_in:
@@ -6576,6 +6788,68 @@ def validate_deck(prs, *, verbose=True, check_overlaps=True,
                 # 겹침 검사 대상 (텍스트가 있는 도형만)
                 if check_overlaps and hasattr(sp, "text_frame") and sp.text_frame.text:
                     boxes.append((x, y, x + w, y + h, name, sp.text_frame.text[:20]))
+
+                # v4.2: 폰트 크기 + 대비 검사
+                own_fill = _shape_fill_rgb(sp) if check_contrast else None
+                has_text = hasattr(sp, "text_frame") and sp.text_frame.text
+                # 텍스트 없는 solid 도형은 하부 패널 후보로 기록 (z-순서: 나중 = 위)
+                if check_contrast and own_fill is not None and not has_text:
+                    filled_rects.append((x, y, x + w, y + h, own_fill))
+                if has_text:
+                    # 텍스트 배경 우선순위:
+                    # 도형 자체 채우기 > 텍스트 중심을 덮는 최상단 패널 > 슬라이드 배경
+                    eff_bg = own_fill
+                    if eff_bg is None and check_contrast:
+                        cx_c, cy_c = x + w / 2, y + h / 2
+                        for (rl, rt, rr, rb, rc) in reversed(filled_rects):
+                            if rl <= cx_c <= rr and rt <= cy_c <= rb:
+                                eff_bg = rc
+                                break
+                    if eff_bg is None:
+                        eff_bg = slide_bg
+                    bg_lum = _luminance(eff_bg) if eff_bg is not None else None
+                    for para in sp.text_frame.paragraphs:
+                        # T()/MT()는 paragraph 레벨에 폰트 설정 → run 폴백 필요
+                        try:
+                            para_sz = para.font.size
+                        except Exception:
+                            para_sz = None
+                        try:
+                            para_rgb = para.font.color.rgb
+                        except Exception:
+                            para_rgb = None
+                        for run in para.runs:
+                            if not run.text.strip():
+                                continue
+                            # 최소 폰트 (run > paragraph 순 폴백)
+                            eff_sz = run.font.size or para_sz
+                            if min_font_pt and eff_sz is not None \
+                                    and eff_sz.pt < min_font_pt:
+                                issues.append({
+                                    "slide": idx, "type": "tiny_font",
+                                    "shape": name,
+                                    "pt": eff_sz.pt,
+                                    "text": run.text[:20]})
+                            # 저대비 — 이미지 플레이스홀더 라벨은 의도적 저채도 → 제외
+                            _txt = run.text.strip()
+                            if _txt.startswith("[IMG") or "IMG_PH" in _txt \
+                                    or _txt == "이미지 영역":
+                                continue
+                            if bg_lum is not None:
+                                try:
+                                    txt_rgb = run.font.color.rgb
+                                except Exception:
+                                    txt_rgb = None
+                                if txt_rgb is None:
+                                    txt_rgb = para_rgb
+                                if txt_rgb is not None:
+                                    tl = _luminance(txt_rgb)
+                                    if tl is not None and abs(tl - bg_lum) < 60:
+                                        issues.append({
+                                            "slide": idx, "type": "low_contrast",
+                                            "shape": name,
+                                            "delta": round(abs(tl - bg_lum), 1),
+                                            "text": run.text[:20]})
             except Exception:
                 continue
 
@@ -6627,7 +6901,11 @@ def print_validation_report(issues, sw_in=None, sh_in=None):
         print(f"\nSlide {slide_num} — {len(items)}건")
         for it in items[:5]:   # 슬라이드당 최대 5개
             t = it["type"]
-            if t == "overflow_right":
+            if t in ("invalid_width", "invalid_height"):
+                axis = "너비" if t == "invalid_width" else "높이"
+                print(f"  [★파일손상 {axis} {it['amount']:.2f}\" ≤ 0] {it['shape'][:30]}"
+                      f" — PowerPoint가 파일을 열지 못함, 반드시 수정")
+            elif t == "overflow_right":
                 print(f"  [우측 초과 {it['amount']:.2f}\"] {it['shape'][:30]}")
             elif t == "overflow_bottom":
                 print(f"  [하단 초과 {it['amount']:.2f}\"] {it['shape'][:30]}")
@@ -6640,6 +6918,10 @@ def print_validation_report(issues, sw_in=None, sh_in=None):
                 ta, tb = it["texts"]
                 print(f"  [텍스트 겹침 {ow:.2f}x{oh:.2f}\"]")
                 print(f"    '{ta}' ↔ '{tb}'")
+            elif t == "low_contrast":
+                print(f"  [저대비 ΔL={it['delta']}] '{it['text']}' ({it['shape'][:24]})")
+            elif t == "tiny_font":
+                print(f"  [폰트 {it['pt']:.0f}pt < 최소] '{it['text']}' ({it['shape'][:24]})")
         if len(items) > 5:
             print(f"  ... +{len(items) - 5}건")
     print(f"\n{'='*60}\n")
@@ -6702,6 +6984,446 @@ def list_v41_components():
     for kind, name, desc in items:
         print(f"  [{kind:<10}] {name:<26} {desc}")
     print()
+
+
+# ═══════════════════════════════════════════════════════════════
+#  v4.3 — NIKKE-grade 에디토리얼 네온 컴포넌트
+#  (라온)NIKKE_in_AGF_2026 제출본의 레이아웃 문법을 실측 이식.
+#  텍스트 구성·좌표·타이포 위계를 레퍼런스 기본값으로 내장.
+# ═══════════════════════════════════════════════════════════════
+
+# 폰트 프리셋 — set_font() 원스텝 (v4.3)
+FONT_PRESETS = {
+    "pretendard": ("Pretendard", {
+        "light": "Pretendard Light", "regular": "Pretendard",
+        "medium": "Pretendard Medium", "semibold": "Pretendard SemiBold",
+        "bold": "Pretendard Bold", "black": "Pretendard Black",
+    }),
+    # 레퍼런스 제출본 폰트 (페이퍼로지 1~9 웨이트)
+    "paperlogy": ("페이퍼로지 4 Regular", {
+        "light": "페이퍼로지 3 Light", "regular": "페이퍼로지 4 Regular",
+        "medium": "페이퍼로지 5 Medium", "semibold": "페이퍼로지 6 SemiBold",
+        "bold": "페이퍼로지 7 Bold", "black": "페이퍼로지 9 Black",
+    }),
+}
+
+
+def use_font_preset(name):
+    """폰트 프리셋 적용. use_font_preset("paperlogy") → 레퍼런스 폰트 체계."""
+    base, weights = FONT_PRESETS[name]
+    return set_font(base, weights)
+
+
+def _neon():
+    """기본 네온 컬러 (#00F0FF 계열) — tok 없으면 폴백."""
+    try:
+        return tok("neon/cyan")
+    except Exception:
+        return RGBColor(0, 240, 255)
+
+
+def PAGE_HEADER_NEON(s, *, section="", sub="", headline="",
+                     x_in=None, y_in=0.5, w_in=None,
+                     color=None, chevrons=5,
+                     section_sz=20, sub_sz=12, headline_sz=24,
+                     text_color=None, spacing=-60):
+    """좌상단 네온 헤더 스택 — 레퍼런스 콘텐츠 장표 공통 헤더.
+
+    Layout (실측: NIKKE AGF s42):
+        »»»»» SECTION TITLE       ← 쉐브론 마크 + 네온 영문 20pt (y)
+        소제목 한 줄               ← 12pt regular  (y+0.47)
+        대제목 Bold                ← 24pt bold, 타이트 자간 (y+0.72)
+
+    Returns:
+        float: 헤더 하단 y (인치) — 콘텐츠 시작 기준점
+    """
+    color = color or _neon()
+    text_color = text_color or C["white"]
+    if x_in is None:
+        x_in = ML_IN
+    if w_in is None:
+        w_in = CW_IN - (x_in - ML_IN)
+    x_cursor = x_in
+    if chevrons:
+        ch_w, ch_h = 0.13, 0.20
+        cy = y_in + 0.07
+        for i in range(chevrons):
+            ch = s.shapes.add_shape(MSO_SHAPE.CHEVRON,
+                                    Inches(x_cursor), Inches(cy),
+                                    Inches(ch_w), Inches(ch_h))
+            ch.fill.solid()
+            ch.fill.fore_color.rgb = color
+            ch.line.fill.background()
+            x_cursor += ch_w * 0.62   # 겹치듯 이어지는 » 느낌
+        x_cursor += 0.12
+    if section:
+        tb = T(s, x_cursor, y_in, w_in - (x_cursor - x_in), 0.4,
+               section.upper(), sz=section_sz, c=color, b=True,
+               fn=FONT_W["bold"], ls=1.1)
+        set_char_spacing(tb, spacing)
+    y = y_in + 0.47
+    if sub:
+        T(s, x_in, y, w_in, 0.28, sub, sz=sub_sz, c=text_color, ls=1.15)
+        y += 0.25
+    if headline:
+        tb = T(s, x_in, y, w_in, 0.5, headline, sz=headline_sz,
+               c=text_color, b=True, fn=FONT_W["bold"], ls=1.15)
+        set_char_spacing(tb, spacing)
+        y += 0.52
+    return y
+
+
+def INFO_PANEL(s, x_in, y_in, w_in, sections, *,
+               color=None, panel_fill=None, alpha=25,
+               heading_sz=20, body_sz=12, snip=0.15,
+               pad=0.22, heading_h=0.35, line_h=0.235, gap=0.24):
+    """코너컷 네온 정보 패널 — 레퍼런스 "Program / Benefits" 스타일.
+
+    사선으로 모서리가 잘린(SNIP_2_DIAG) 반투명 다크 패널 + 네온 테두리.
+    내부에 [헤딩(네온, 중앙) → 본문(흰색, 중앙)] 스택 반복.
+
+    Args:
+        sections: [("Program", ["줄1", "줄2", ...]), ("Benefits", [...]), ...]
+        color: 테두리/헤딩 네온 컬러
+        alpha: 패널 투명도 % (0=불투명)
+        snip: 코너 컷 비율 (0~0.5)
+
+    실측 기본값: 패널 w=4.7", 헤딩 0.35", 본문 12pt 중앙, 줄높이 0.235"
+
+    Returns:
+        float: 실제 패널 높이 (인치)
+    """
+    color = color or _neon()
+    panel_fill = panel_fill or RGBColor(38, 38, 38)   # #262626 (실측)
+    # 전체 높이 계산
+    total = pad
+    for _, lines in sections:
+        total += heading_h + 0.06 + line_h * len(lines) + gap
+    total += pad - gap
+    # 패널 도형 (코너컷)
+    try:
+        panel = s.shapes.add_shape(MSO_SHAPE.SNIP_2_DIAG_RECTANGLE,
+                                   Inches(x_in), Inches(y_in),
+                                   Inches(w_in), Inches(total))
+        try:
+            panel.adjustments[0] = snip   # 한쪽 대각(좌상/우하)만 컷 — 레퍼런스 형태
+            panel.adjustments[1] = 0.0
+        except Exception:
+            pass
+    except Exception:
+        panel = s.shapes.add_shape(MSO_SHAPE.RECTANGLE,
+                                   Inches(x_in), Inches(y_in),
+                                   Inches(w_in), Inches(total))
+    panel.fill.solid()
+    panel.fill.fore_color.rgb = panel_fill
+    if alpha:
+        add_alpha(panel, alpha)
+    panel.line.color.rgb = color
+    panel.line.width = Pt(1.2)
+    # 내부 스택
+    y = y_in + pad
+    for heading, lines in sections:
+        T(s, x_in + 0.2, y, w_in - 0.4, heading_h, heading,
+          sz=heading_sz, c=color, b=True, al=PP_ALIGN.CENTER,
+          fn=FONT_W["bold"], ls=1.1)
+        y += heading_h + 0.06
+        MT(s, x_in + 0.25, y, w_in - 0.5, line_h * len(lines),
+           lines, sz=body_sz, c=C["white"], al=PP_ALIGN.CENTER, ls=1.35)
+        y += line_h * len(lines) + gap
+    return total
+
+
+def SLASH_EMPHASIS(s, x_in, y_in, w_in, lines, *,
+                   sz=20, color=None, text_color=None, line_h=0.30):
+    """// 슬래시 장식 강조 문구 — 레퍼런스 패널 리드문 스타일.
+
+    중앙정렬 볼드 문구 좌상단·우하단에 네온 사선 2개씩.
+
+    Returns:
+        float: 실제 높이 (인치)
+    """
+    color = color or _neon()
+    text_color = text_color or C["white"]
+    if isinstance(lines, str):
+        lines = [lines]
+    h = line_h * len(lines) + 0.10
+    MT(s, x_in, y_in + 0.05, w_in, line_h * len(lines), lines,
+       sz=sz, c=text_color, b=True, al=PP_ALIGN.CENTER, ls=1.25)
+    # 사선 장식 (좌상단 / 우하단) — 가는 평행사변형 2개씩
+    def _slashes(sx, sy):
+        for i in range(2):
+            sl = s.shapes.add_shape(MSO_SHAPE.PARALLELOGRAM,
+                                    Inches(sx + i * 0.12), Inches(sy),
+                                    Inches(0.16), Inches(0.26))
+            try:
+                sl.adjustments[0] = 0.75
+            except Exception:
+                pass
+            sl.fill.solid()
+            sl.fill.fore_color.rgb = color
+            sl.line.fill.background()
+            sl.rotation = 12
+    _slashes(x_in - 0.05, y_in - 0.06)
+    _slashes(x_in + w_in - 0.30, y_in + h - 0.18)
+    return h
+
+
+def POINT_STRIP(s, lines, *, x_in=None, y_in=None, w_in=None,
+                label="Point", color=None, bar_fill=None, alpha=20,
+                body_sz=14, line_h=0.26):
+    """하단 Point 스트립 — 소형 네온 뱃지 + 반투명 불릿 바.
+
+    실측 (NIKKE AGF s28): 뱃지 0.65×0.27 (10pt), 바 h=0.75 (2줄, 14pt),
+    뱃지가 바 상단 모서리에 겹쳐 얹힘.
+
+    Returns:
+        float: 바 상단 y (인치) — 위쪽 콘텐츠 배치 한계선
+    """
+    color = color or _neon()
+    bar_fill = bar_fill or RGBColor(38, 38, 38)
+    if isinstance(lines, str):
+        lines = [lines]
+    if x_in is None:
+        x_in = ML_IN
+    if w_in is None:
+        w_in = CW_IN * 0.72
+    bar_h = 0.20 + line_h * len(lines)
+    if y_in is None:
+        y_in = SH_IN - 0.42 - bar_h   # 하단 여백 확보
+    bar = R(s, x_in, y_in, w_in, bar_h, f=bar_fill)
+    if alpha:
+        add_alpha(bar, alpha)
+    bar.line.color.rgb = color
+    bar.line.width = Pt(1.0)
+    # 뱃지 — 바 상단에 겹쳐 얹힘 (실측 오프셋 -0.25×바깥 0.15)
+    BADGE(s, x_in + 0.15, y_in - 0.14, 0.68, 0.27, label,
+          fill=color, text_color=C["dark"], sz_pt=10)
+    MT(s, x_in + 0.22, y_in + 0.09, w_in - 0.44, line_h * len(lines),
+       lines, sz=body_sz, c=C["white"], bul=True, ls=1.3)
+    return y_in
+
+
+def CALLOUT_TAG(s, x_in, y_in, text, *, tip_dx=0.5, tip_dy=0.35,
+                color=None, sz=10, w_in=1.1, h_in=0.30):
+    """렌더/이미지 위 리더라인 콜아웃 — "그래픽 패브릭", "LED 조명" 스타일.
+
+    소형 네온 아웃라인 라벨 + 대상 지점으로 뻗는 리더라인.
+
+    Args:
+        tip_dx/tip_dy: 라벨 우측 중앙 기준 리더라인 끝점 오프셋 (인치, 음수 가능)
+    """
+    color = color or _neon()
+    box = s.shapes.add_shape(MSO_SHAPE.RECTANGLE,
+                             Inches(x_in), Inches(y_in),
+                             Inches(w_in), Inches(h_in))
+    box.fill.solid()
+    box.fill.fore_color.rgb = RGBColor(20, 20, 20)
+    add_alpha(box, 25)
+    box.line.color.rgb = color
+    box.line.width = Pt(1.0)
+    tf = box.text_frame
+    tf.word_wrap = True
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.text = text
+    p.alignment = PP_ALIGN.CENTER
+    p.font.size = Pt(_snap_pt(sz))
+    p.font.color.rgb = C["white"]
+    p.font.name = FONT
+    # 리더라인
+    sx = x_in + w_in if tip_dx >= 0 else x_in
+    sy = y_in + h_in / 2
+    ln = s.shapes.add_connector(1, Inches(sx), Inches(sy),
+                                Inches(sx + tip_dx), Inches(sy + tip_dy))
+    ln.line.color.rgb = color
+    ln.line.width = Pt(1.0)
+    return box
+
+
+def STAMP_BADGE(s, text="SPOT", *, x_in=None, y_in=0.45,
+                w_in=1.15, h_in=0.42, color=None, sz=14):
+    """우상단 알약형 스탬프 뱃지 — 레퍼런스 "SPOT" 스타일."""
+    color = color or C["white"]
+    if x_in is None:
+        x_in = SW_IN - w_in - 0.45
+    pill = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE,
+                              Inches(x_in), Inches(y_in),
+                              Inches(w_in), Inches(h_in))
+    try:
+        pill.adjustments[0] = 0.5
+    except Exception:
+        pass
+    pill.fill.background()
+    pill.line.color.rgb = color
+    pill.line.width = Pt(1.5)
+    tf = pill.text_frame
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.text = text
+    p.alignment = PP_ALIGN.CENTER
+    p.font.size = Pt(_snap_pt(sz))
+    p.font.color.rgb = color
+    p.font.bold = True
+    p.font.name = FONT_W["bold"]
+    return pill
+
+
+def TEASER_BUILDUP(s, *, pre="", parts=None, y_in=None,
+                   pre_sz=14, main_sz=32, x_in=None, w_in=None,
+                   text_color=None, spacing=-40):
+    """중앙 티저 빌드업 — 전제문 → 키워드 하이라이트 강조문.
+
+    레퍼런스 s4: "수 많은 브랜드와..." (작게) →
+                "4번 째 출품" (네온/마젠타 키워드 믹스) 큰 볼드 중앙.
+
+    Args:
+        parts: [(텍스트, 컬러 or None), ...] — None이면 기본 텍스트 컬러.
+               리스트의 리스트면 여러 줄: [[(...), ...], [(...), ...]]
+
+    Returns:
+        float: 블록 하단 y (인치)
+    """
+    text_color = text_color or C["white"]
+    if x_in is None:
+        x_in = ML_IN
+    if w_in is None:
+        w_in = CW_IN
+    if y_in is None:
+        y_in = SH_IN * 0.28
+    y = y_in
+    if pre:
+        T(s, x_in, y, w_in, 0.32, pre, sz=pre_sz, c=text_color,
+          al=PP_ALIGN.CENTER, ls=1.2)
+        y += 0.42
+    if parts:
+        # 단일 줄 형태면 리스트로 승격
+        rows = parts if parts and isinstance(parts[0], list) else [parts]
+        row_h = main_sz / 72 * 1.35
+        for row in rows:
+            rich = [(txt, main_sz, (clr or text_color), True)
+                    for txt, clr in row]
+            tb = RT(s, x_in, y, w_in, row_h, rich, al=PP_ALIGN.CENTER)
+            set_char_spacing(tb, spacing)
+            y += row_h
+    return y
+
+
+def slide_divider_neon(prs, eng_title, kr_subtitle="", *, pg=None,
+                       left_color=None, right_color=None, bg_color=None,
+                       title_sz=40):
+    """좌우 네온 수직 라인 섹션 디바이더 — 레퍼런스 OPERATION/APPENDIX 스타일.
+
+    다크 배경 + 좌측 시안/우측 핑크 글로우 라인 + 중앙 영문 타이틀.
+    """
+    s = new_slide(prs)
+    bg(s, bg_color or RGBColor(10, 14, 24))
+    lc = left_color or _neon()
+    rc = right_color or RGBColor(255, 120, 170)
+    for x, clr in ((0.25, lc), (SW_IN - 0.27, rc)):
+        ln = R(s, x, 0.3, 0.025, SH_IN - 0.6, f=clr)
+        add_glow(ln, color=clr, blur_pt=14, alpha=70)
+    tb = T(s, 0.5, SH_IN / 2 - 0.5, SW_IN - 1.0, 0.8, eng_title.upper(),
+           sz=title_sz, c=C["white"], b=True, al=PP_ALIGN.CENTER,
+           fn=FONT_W["black"])
+    set_char_spacing(tb, -40)
+    if kr_subtitle:
+        T(s, 0.5, SH_IN / 2 + 0.42, SW_IN - 1.0, 0.35, kr_subtitle,
+          sz=12, c=C["lgray"], al=PP_ALIGN.CENTER)
+    if pg:
+        PN(s, pg)
+    return s
+
+
+# ═══════════════════════════════════════════════════════════════
+#  v4.2 — 표준 파이프라인 원스텝 (보일러플레이트 제거)
+# ═══════════════════════════════════════════════════════════════
+
+def start_deck(*, canvas=(10.0, 5.625), margin_in=0.4,
+               palette=None, palette_query=None,
+               theme_name=None, custom_colors=None,
+               editorial=True, bg_color=None, gradient=None):
+    """제안서 덱 표준 셋업 원스텝 — 모든 생성 스크립트의 공통 도입부.
+
+    기존 보일러플레이트 (매 스크립트 반복):
+        set_slide_size(10.0, 5.625, margin_in=0.4)
+        apply_from_library(recommend_palettes(...)[0]["key"])
+        prs = new_presentation()
+        setup_editorial_deck(prs)
+    → start_deck() 한 줄로 대체.
+
+    Args:
+        canvas: (너비, 높이) 인치. 기본 Google Slides 표준 10×5.625
+        margin_in: 좌우 마진
+        palette: PALETTE_LIBRARY 키 직접 지정 (예: "kakao_dev")
+        palette_query: recommend_palettes() 키워드 dict
+            (예: {"project_type": "event", "keywords": ["다크"]})
+            palette가 없을 때 1순위 추천을 자동 적용
+        theme_name + custom_colors: 사용자/디자인 브리프 오버라이드
+            (예: theme_name="ip_custom", custom_colors={"primary": (10,20,30), ...})
+        editorial: True면 setup_editorial_deck 적용 (마스터 배경 + 레이아웃 정리)
+        bg_color / gradient: setup_editorial_deck 전달 인자
+
+    Returns:
+        Presentation 객체
+    """
+    set_slide_size(canvas[0], canvas[1], margin_in=margin_in)
+    # 우선순위: custom_colors > palette > palette_query
+    if custom_colors:
+        name = theme_name or "_custom"
+        register_theme(name, custom_colors)
+        apply_theme(name)
+    elif palette:
+        apply_from_library(palette)
+    elif palette_query:
+        try:
+            recs = recommend_palettes(**palette_query)
+            if recs:
+                apply_from_library(recs[0]["key"])
+        except Exception as e:
+            print(f"[start_deck] 팔레트 추천 실패({e}) — 기본 테마 유지")
+    prs = new_presentation()
+    if editorial:
+        setup_editorial_deck(prs, bg_color=bg_color, gradient=gradient)
+    return prs
+
+
+def finish_deck(prs, output_path, *, auto_fix=True, verbose=True,
+                check_overlaps=True):
+    """저장 → 검증 → 자동수정 → 재저장 원스텝 (CLAUDE.md 필수 파이프라인).
+
+    기존 보일러플레이트:
+        save_pptx(prs, out)
+        issues = validate_deck(prs)
+        if issues: auto_fix_overflow(prs); save_pptx(prs, out)
+    → finish_deck(prs, out) 한 줄로 대체.
+
+    Returns:
+        (output_path, remaining_issues) — remaining_issues가 비어있으면 클린
+    """
+    save_pptx(prs, output_path)
+    issues = validate_deck(prs, verbose=verbose, check_overlaps=check_overlaps)
+    if issues and auto_fix:
+        fixed, remaining = auto_fix_overflow(prs)
+        if fixed:
+            save_pptx(prs, output_path)
+        issues = remaining
+        if verbose and issues:
+            print(f"[finish_deck] 자동수정 후 잔여 이슈 {len(issues)}건 — 수동 확인 필요")
+    return output_path, issues
+
+
+def NOTE(s, text, y=None, sz=None, color=None):
+    """하단 보조 노트 텍스트 (출처 아님 — 각주/부연용).
+
+    현장에서 스크립트마다 재발명되던 헬퍼의 표준화 (v4.2).
+    """
+    if y is None:
+        y = SH_IN - 0.62
+    if sz is None:
+        sz = SZ["caption"]
+    if color is None:
+        color = C["gray"]
+    return T(s, ML_IN, y, CW_IN, 0.3, text, sz=sz, c=color)
 
 
 # 별칭
